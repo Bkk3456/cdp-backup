@@ -1,0 +1,18 @@
+# Python & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+ismenv/
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+
+# Archives, logs & local runtime data
+*.zip
+*.log
+cdp_backup/storage/
+cdp_backup/restored/
+cdp_backup/watched/
+.env

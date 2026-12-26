@@ -1,0 +1,176 @@
+=====================================================================
+ CDP BACKUP ENGINE - DEMO COMMAND SHEET (Windows PowerShell)
+=====================================================================
+Assumed layout:
+  C:\Users\Kavyashree B K\Downloads\cdp_backup\ismenv\        <- virtual env
+  C:\Users\Kavyashree B K\Downloads\cdp_backup\cdp_backup\    <- project (has cli.py)
+
+Copy each block into PowerShell exactly as written.
+Open THREE separate PowerShell windows: Terminal 1, 2, 3.
+NEVER run "reset" while Terminal 1 (the watcher) is running.
+
+
+#####################################################################
+ PART 0 - ONE-TIME SETUP  (use Terminal 3)
+#####################################################################
+
+--- 0.1  Activate venv, go to project, check files ------------------
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
+& "C:\Users\Kavyashree B K\Downloads\cdp_backup\ismenv\Scripts\Activate.ps1"
+cd "C:\Users\Kavyashree B K\Downloads\cdp_backup\cdp_backup"
+dir
+
+   -> You must see: cli.py  engine.py  watcher.py  dashboard.py  watched
+   -> If you do NOT see cli.py, you are one folder too high or too low.
+      cd into the folder that contains cli.py and use that path in
+      Terminals 1 and 2 as well.
+
+--- 0.2  Make sure dependencies are installed (fast if already done) -
+pip install -r requirements.txt
+
+--- 0.3  Clean slate ------------------------------------------------
+python cli.py reset --yes
+
+--- 0.4  Create the 50 MB test file (takes ~10-30 seconds) ----------
+python -c "from demo import make_log; make_log('bigfile.log', 50)"
+dir bigfile.log
+
+   -> Size should be about 52,000,000 bytes.
+   -> bigfile.log stays in the project folder, OUTSIDE watched\
+
+
+#####################################################################
+ PART 1 - TERMINAL 1  (the protection engine - leave running)
+#####################################################################
+Open a NEW PowerShell window, then:
+
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
+& "C:\Users\Kavyashree B K\Downloads\cdp_backup\ismenv\Scripts\Activate.ps1"
+cd "C:\Users\Kavyashree B K\Downloads\cdp_backup\cdp_backup"
+python cli.py watch
+
+   -> Wait until it prints:  Watching ...  (Ctrl+C to stop)
+   -> Leave this window open. All [BACKUP] [DELETE] [TIER] lines appear here.
+
+
+#####################################################################
+ PART 2 - TERMINAL 2  (dashboard - leave running)
+#####################################################################
+Open another NEW PowerShell window, then:
+
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
+& "C:\Users\Kavyashree B K\Downloads\cdp_backup\ismenv\Scripts\Activate.ps1"
+cd "C:\Users\Kavyashree B K\Downloads\cdp_backup\cdp_backup"
+streamlit run dashboard.py
+
+   -> If asked for an email, just press Enter.
+   -> Browser opens. In the left sidebar tick "Auto-refresh every 3 s".
+
+
+#####################################################################
+ PART 3 - TERMINAL 3  (the demo - run ONE command, then WAIT)
+#####################################################################
+Go back to your first window (Terminal 3, already in the project folder).
+Wait for the stated line in Terminal 1 before running the next step.
+(50 MB backups take roughly 10-30 seconds on this machine.)
+
+python -c "from demo import make_log; make_log('bigfile.log', 50)"
+dir bigfile.log
+
+
+--- STEP 1 : first backup -------------------------------------------
+copy bigfile.log watched\bigfile.log
+
+   WAIT for Terminal 1:  [BACKUP] bigfile.log v1 ... chunks=~4390
+   SAY: "First backup stores everything once, split into
+         content-defined chunks."
+
+--- STEP 2 : insert ONE paragraph at the START of the 50 MB file ----
+python -c "p='watched/bigfile.log'; d=open(p,'rb').read(); open(p,'wb').write(b'\n[INCIDENT NOTE] Failover documented at 14:05 by ops team.\n\n'+d)"
+
+   WAIT for Terminal 1:  [BACKUP] ... v2 ... new_physical=~18 KB (new 1, dedup 4389)
+   SAY: "Fixed-size chunking would rewrite all 50 MB. Content-defined
+         chunking rewrote one chunk, about 18 KB."
+   DASHBOARD: open the Overview tab.
+
+--- STEP 3 : show the version timeline ------------------------------
+python cli.py list bigfile.log
+
+   SAY: "Every change is a timestamped, recoverable version (CDP journal)."
+
+--- STEP 4 : simulate ransomware / accidental delete ----------------
+del watched\bigfile.log
+
+   WAIT for Terminal 1:  [DELETE] bigfile.log ... history retained
+
+--- STEP 5 : restore the ORIGINAL version (before the edit) ---------
+python cli.py restore bigfile.log --version 1
+
+   EXPECT: "SHA-256 verified=True"
+   WAIT for Terminal 1:  a new [BACKUP] line with new_physical=0 B
+   SAY: "Point-in-time recovery. The restored file costs 0 bytes to
+         re-protect because every chunk already exists."
+   DASHBOARD: Versions & Restore tab (you can also restore from here).
+
+--- STEP 6 : restore the EDITED version -----------------------------
+python cli.py restore bigfile.log --version 2
+
+   WAIT for Terminal 1:  [BACKUP] line
+
+--- STEP 7 : push data to the encrypted cold tier -------------------
+python cli.py tier --age 0
+
+   EXPECT: "Moved ~4390 chunks to cold: ~50 MB -> ~14 MB"
+   SAY: "Cold data is compressed with zlib and encrypted with AES-256-GCM."
+   DASHBOARD: Tiering tab.
+
+--- STEP 8 : storage savings ----------------------------------------
+python cli.py stats
+
+   SAY: "Logical = what naive full backups would store. Physical = what we
+         store. Dedup alone gives ~Nx; compression on the cold tier adds more."
+
+--- STEP 9 : delete again, restore from the COLD tier ---------------
+del watched\bigfile.log
+
+   (wait 2 seconds for the [DELETE] line in Terminal 1, then:)
+
+python cli.py restore bigfile.log
+
+   EXPECT: "4390 read from cold tier ... verified=True"
+   WAIT for Terminal 1:  [BACKUP] line
+   SAY: "Restore works straight from the encrypted tier."
+
+--- STEP 10 : integrity check ---------------------------------------
+python cli.py verify
+
+   EXPECT: "Checked ... chunks, corrupted: 0"
+   DASHBOARD: CDP Journal tab shows every event with its duration.
+
+
+#####################################################################
+ STOPPING AND REDOING THE DEMO
+#####################################################################
+1. Terminal 1 and Terminal 2: press Ctrl+C.
+2. Terminal 3:
+     python cli.py reset --yes
+     del watched\bigfile.log
+3. Start again from PART 1.
+
+
+#####################################################################
+ TROUBLESHOOTING
+#####################################################################
+* "cannot find path bigfile.log"
+    -> run step 0.4 again (it creates the file).
+* "no such table"
+    -> you ran reset while the watcher was running. Ctrl+C Terminal 1,
+       run reset, start Terminal 1 again.
+* "running scripts is disabled"
+    -> the Set-ExecutionPolicy line must be run in EACH new window.
+* Step 3 shows an empty list
+    -> the 50 MB backup was still running; wait for the [BACKUP] line.
+* Copy errors that mention "[cp ...]" or brackets
+    -> never paste anything in square brackets; only paste the commands.
+* Self-test any time (BEFORE starting the watcher, wipes data first):
+     python demo.py --size-mb 5
